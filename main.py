@@ -89,6 +89,21 @@ def parse_time(text):
     return seconds
 
 
+def find_impersonate_target():
+    """Returns a browser-impersonation target if curl_cffi is installed, else None."""
+    try:
+        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "cachedir": False}) as ydl:
+            targets = ydl._get_available_impersonate_targets()  # list of (target, handler)
+        if not targets:
+            return None
+        for target, _handler in targets:
+            if target.client == "chrome":
+                return target
+        return targets[0][0]
+    except Exception:
+        return None
+
+
 class Logger:
     """Sends yt-dlp messages to the GUI log box."""
 
@@ -119,7 +134,7 @@ class App:
 
         root.title("SONIC EXTRACTOR")
         root.geometry("720x810")
-        root.minsize(580, 730)
+        root.minsize(640, 730)
         root.configure(bg=BG)
         self.dark_titlebar()
 
@@ -131,6 +146,15 @@ class App:
         self.build_header()
         self.build_vpn_bar()
         self.build_body()
+
+        # resolve browser impersonation once at startup
+        self.impersonate = find_impersonate_target()
+        if self.impersonate:
+            self.log(f"Browser impersonation active: {self.impersonate}")
+        else:
+            self.log("WARNING: no impersonation target. TikTok will probably block you. "
+                     'Run: pip install -U "yt-dlp[default,curl-cffi]"')
+
         self.update_mode()
         self.animate()
         self.recheck()
@@ -271,6 +295,13 @@ class App:
         self.res_box = ttk.Combobox(row_a, textvariable=self.res_var, values=["BEST", "1080", "720", "480", "360"],
                                     width=6, state="readonly", style="Lab.TCombobox")
         self.res_box.pack(side="left", padx=(8, 0))
+
+        # browser cookies (optional login-session fallback)
+        self.label(row_a, "COOKIES").pack(side="left", padx=(24, 6))
+        self.cookies_var = tk.StringVar(value="none")
+        ttk.Combobox(row_a, textvariable=self.cookies_var, width=8, state="readonly",
+                     style="Lab.TCombobox",
+                     values=["none", "firefox", "chrome", "edge", "brave"]).pack(side="left")
 
         self.label(opts, "BITRATE").pack(side="left")
         self.bitrate_var = tk.StringVar(value="320")
@@ -424,6 +455,7 @@ class App:
             "bitrate": self.bitrate_var.get(),
             "playlist": self.playlist_var.get(),
             "lock": self.lock_var.get(),
+            "cookies": self.cookies_var.get(),
         }
         self.abort = False
         self.set_busy(True)
@@ -515,6 +547,12 @@ class App:
                 options["download_ranges"] = yt_dlp.utils.download_range_func(None, [(s["start"] or 0, end)])
                 options["force_keyframes_at_cuts"] = True   # accurate cut point
 
+            # TikTok & co. fingerprint the TLS handshake; impersonate a real browser if we can
+            if self.impersonate:
+                options["impersonate"] = self.impersonate
+            if s["cookies"] != "none":
+                options["cookiesfrombrowser"] = (s["cookies"],)
+
             with yt_dlp.YoutubeDL(options) as ydl:
                 ydl.download([s["url"]])
 
@@ -528,6 +566,9 @@ class App:
             else:
                 self.set_status("That broke. Probably not my fault. Check the log.", RED)
                 self.log(f"ERROR: {e}")
+                if "Unexpected response" in str(e) and not self.impersonate:
+                    self.log("HINT: TikTok blocked a non-browser client. Install curl_cffi "
+                             "(see the warning at startup) and restart the app.")
         finally:
             stop.set()
             self.set_busy(False)
